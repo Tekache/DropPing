@@ -28,7 +28,7 @@ export default function TransferProgressScreen({ navigation, route }: Props) {
   useEffect(() => {
     let mounted = true;
     const add = useTransferStore.getState().addTransfer;
-    files.forEach((file, index) => add({ id: `${batchId}-${file.id}`, fileName: file.name, fileSize: file.size, fileType: file.mimeType || '', status: 'transferring', progress: 0, speed: 0, timeRemaining: 0, senderId: direction === 'sent' ? 'local-user' : deviceId, receiverId: direction === 'sent' ? deviceId : 'local-user', timestamp: new Date(), direction, batchId, batchIndex: index, batchCount: files.length }));
+    files.forEach((file, index) => add({ id: `${batchId}-${file.id}`, sessionId: batchId, fileName: file.name, fileSize: file.size, fileType: file.mimeType || '', status: 'transferring', progress: 0, speed: 0, timeRemaining: 0, bytesTransferred: 0, resumeOffset: 0, senderId: direction === 'sent' ? 'local-user' : deviceId, receiverId: direction === 'sent' ? deviceId : 'local-user', timestamp: new Date(), direction, batchId, batchIndex: index, batchCount: files.length }));
 
     const run = async () => {
       try {
@@ -49,7 +49,10 @@ export default function TransferProgressScreen({ navigation, route }: Props) {
             if (mounted) setStatus(`Sending · ${index + 1} of ${files.length}`);
             await wifiDirectService.sendFile(file.uri);
           }
-          if (mounted) setCompleted(index + 1);
+          if (mounted) {
+            setCompleted(index + 1);
+            useTransferStore.getState().updateTransfer(`${batchId}-${file.id}`, { progress: 100, bytesTransferred: file.size, resumeOffset: file.size, status: 'complete' });
+          }
         }
         if (!mounted || cancelled.current) return;
         setStatus('Complete');

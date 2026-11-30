@@ -1,6 +1,6 @@
 export type VisibilityMode = 'everyone' | 'contacts' | 'invisible' | 'trusted';
 
-export type TransferStatus = 'pending' | 'transferring' | 'complete' | 'failed' | 'cancelled';
+export type TransferStatus = 'pending' | 'queued' | 'transferring' | 'paused' | 'retrying' | 'complete' | 'failed' | 'cancelled';
 
 export type FileCategory = 'photos' | 'videos' | 'documents' | 'audio' | 'apps' | 'contacts' | 'links' | 'wifi' | 'other';
 
@@ -48,6 +48,12 @@ export interface TransferItem {
   timestamp: Date;
   localPath?: string;
   direction: 'sent' | 'received';
+  sessionId?: string;
+  bytesTransferred?: number;
+  resumeOffset?: number;
+  retryCount?: number;
+  lastError?: string;
+  queuedAt?: Date;
   batchId?: string;
   batchIndex?: number;
   batchCount?: number;

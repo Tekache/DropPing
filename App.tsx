@@ -6,12 +6,15 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { StatusBar } from 'react-native';
 import Navigation from './src/navigation';
 import { useThemeStore } from './src/store/useThemeStore';
+import { useTransferStore } from './src/store/useTransferStore';
 
 function AppContent() {
   const { colors: c, isDark, loadTheme } = useThemeStore();
 
   useEffect(() => {
     loadTheme();
+    void useTransferStore.getState().loadHistory();
+    void useTransferStore.getState().loadQueue();
   }, []);
 
   return (
