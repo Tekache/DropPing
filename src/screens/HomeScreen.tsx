@@ -10,6 +10,8 @@ import {
   AppState,
   useWindowDimensions,
   Alert,
+  Linking,
+  Platform,
 } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import * as Notifications from 'expo-notifications';
@@ -29,7 +31,7 @@ import { useAppStore } from '../store/useAppStore';
 import { useThemeStore } from '../store/useThemeStore';
 import { NearbyDevice } from '../types';
 import QuickSettingsWidget from '../components/QuickSettingsWidget';
-import { wifiDirectService } from '../services/WifiDirectService';
+import { WifiDirectError, wifiDirectService } from '../services/WifiDirectService';
 import { quickSettingsService } from '../services/QuickSettingsService';
 
 function getVisibilityColor(mode: string, c: typeof import('../constants/colors').colors) {
@@ -40,6 +42,14 @@ function getVisibilityColor(mode: string, c: typeof import('../constants/colors'
     case 'trusted': return c.gold;
     default: return c.primary;
   }
+}
+
+function showWifiError(error: unknown, fallback: string) {
+  const message = error instanceof WifiDirectError ? error.message : error instanceof Error ? error.message : fallback;
+  Alert.alert('Wi-Fi Direct unavailable', message, [
+    { text: 'Open app settings', onPress: () => Linking.openSettings().catch(() => undefined) },
+    { text: 'OK', style: 'cancel' },
+  ]);
 }
 
 function DropPingLogo({
@@ -311,6 +321,7 @@ export default function HomeScreen({ navigation }: any) {
   const { colors: c } = useThemeStore();
   const { width } = useWindowDimensions();
   const [widgetVisible, setWidgetVisible] = useState(false);
+  const [activeCategory, setActiveCategory] = useState('All');
   const appState = useRef(AppState.currentState);
 
   useEffect(() => {
@@ -370,7 +381,7 @@ export default function HomeScreen({ navigation }: any) {
           if (active) await wifiDirectService.startDiscovery(setNearbyDevices);
           else await wifiDirectService.stopDiscovery();
         } catch (error) {
-          Alert.alert('Wi-Fi Direct unavailable', error instanceof Error ? error.message : 'Enable Wi-Fi and Nearby devices permission.');
+          showWifiError(error, 'Turn on Wi-Fi and allow Nearby devices permission.');
         }
       }
       appState.current = nextAppState;
@@ -378,7 +389,7 @@ export default function HomeScreen({ navigation }: any) {
 
     if (isDiscoverable) {
       wifiDirectService.startDiscovery(setNearbyDevices).catch((error) => {
-        Alert.alert('Wi-Fi Direct unavailable', error instanceof Error ? error.message : 'Enable Wi-Fi and Nearby devices permission.');
+        showWifiError(error, 'Turn on Wi-Fi and allow Nearby devices permission.');
       });
     }
 
@@ -404,7 +415,7 @@ export default function HomeScreen({ navigation }: any) {
       await quickSettingsService.setDiscoverable(true);
       toggleDiscoverable();
     } catch (error) {
-      Alert.alert('Could not start discovery', error instanceof Error ? error.message : 'Enable Wi-Fi and Nearby devices permission.');
+      showWifiError(error, 'Turn on Wi-Fi and allow Nearby devices permission.');
     }
   }, [isDiscoverable, setNearbyDevices, toggleDiscoverable]);
 
@@ -446,10 +457,21 @@ export default function HomeScreen({ navigation }: any) {
 
       <View style={styles.sectionHeader}>
         <Text style={[styles.sectionTitle, { color: c.textPrimary }]}>Nearby Devices</Text>
-        <Text style={[styles.sectionCount, { color: c.textSecondary }]}>
-          {nearbyDevices.length} found
-        </Text>
+        <Text style={[styles.sectionCount, { color: c.textSecondary }]}>{nearbyDevices.length} found</Text>
       </View>
+
+      <View style={styles.categoryHeader}>
+        <Text style={[styles.categoryTitle, { color: c.textPrimary }]}>Share by category</Text>
+        <Text style={[styles.categoryHint, { color: c.textSecondary }]}>Choose a nearby device first</Text>
+      </View>
+      <FlatList
+        horizontal
+        data={Platform.OS === 'android' ? ['All', 'Apps', 'Photos', 'Videos', 'Documents', 'Files'] : ['All', 'Photos', 'Videos', 'Documents', 'Files']}
+        keyExtractor={(item) => item}
+        showsHorizontalScrollIndicator={false}
+        contentContainerStyle={styles.categoryList}
+        renderItem={({ item }) => <TouchableOpacity onPress={() => { setActiveCategory(item); if (!nearbyDevices.length) Alert.alert('Choose a nearby device', 'Turn on discovery and select a device before choosing files.'); }} style={[styles.categoryPill, { backgroundColor: activeCategory === item ? c.primary : c.bgCards, borderColor: activeCategory === item ? c.primary : c.border }]}><Text style={[styles.categoryPillText, { color: activeCategory === item ? c.textPrimary : c.textSecondary }]}>{item}</Text></TouchableOpacity>}
+      />
 
       {nearbyDevices.length === 0 ? (
         <EmptyState c={c} />
@@ -515,6 +537,12 @@ const styles = StyleSheet.create({
     fontSize: typography.sizes.sm,
     fontFamily: typography.fonts.regular,
   },
+  categoryHeader: { flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between', paddingHorizontal: spacing.base, marginTop: spacing.sm },
+  categoryTitle: { fontSize: typography.sizes.sm, fontFamily: typography.fonts.semibold },
+  categoryHint: { fontSize: 10 },
+  categoryList: { paddingHorizontal: spacing.base, paddingVertical: spacing.sm, gap: spacing.sm },
+  categoryPill: { borderWidth: 1, borderRadius: borderRadius.full, paddingHorizontal: spacing.md, paddingVertical: spacing.sm },
+  categoryPillText: { fontSize: typography.sizes.xs, fontFamily: typography.fonts.semibold },
   deviceList: {
     paddingHorizontal: spacing.base,
     gap: spacing.md,

@@ -1,9 +1,8 @@
-import React from 'react';
+import React, { useState } from 'react';
+import { Modal, Pressable, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { NavigationContainer } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
-import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
-import { Svg, Path, Circle } from 'react-native-svg';
-import { colors } from '../constants/colors';
+import { useThemeStore } from '../store/useThemeStore';
 
 import SplashScreen from '../screens/SplashScreen';
 import HomeScreen from '../screens/HomeScreen';
@@ -36,62 +35,38 @@ export type RootStackParamList = {
   };
 };
 
-export type TabParamList = {
-  Home: undefined;
-  History: undefined;
-  Settings: undefined;
-};
-
 const Stack = createNativeStackNavigator<RootStackParamList>();
-const Tab = createBottomTabNavigator<TabParamList>();
 
-function HomeIcon({ color }: { color: string }) {
+function MainShell({ navigation }: any) {
+  const { colors: c } = useThemeStore();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [section, setSection] = useState<'Home' | 'History' | 'Settings'>('Home');
+  const content = section === 'Home'
+    ? <HomeScreen navigation={navigation} />
+    : section === 'History'
+      ? <HistoryScreen />
+      : <SettingsScreen />;
+  const select = (next: 'Home' | 'History' | 'Settings') => { setSection(next); setMenuOpen(false); };
   return (
-    <Svg width={24} height={24} viewBox="0 0 24 24" fill="none">
-      <Path d="M12 2L2 10V22H22V10L12 2Z" stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-    </Svg>
-  );
-}
-
-function HistoryIcon({ color }: { color: string }) {
-  return (
-    <Svg width={24} height={24} viewBox="0 0 24 24" fill="none">
-      <Circle cx="12" cy="12" r="10" stroke={color} strokeWidth="2" />
-      <Path d="M12 6V12L16 14" stroke={color} strokeWidth="2" strokeLinecap="round" />
-    </Svg>
-  );
-}
-
-function SettingsIcon({ color }: { color: string }) {
-  return (
-    <Svg width={24} height={24} viewBox="0 0 24 24" fill="none">
-      <Circle cx="12" cy="12" r="3" stroke={color} strokeWidth="2" />
-      <Path d="M12 1V3M12 21V23M4.22 4.22L5.64 5.64M18.36 18.36L19.78 19.78M1 12H3M21 12H23M4.22 19.78L5.64 18.36M18.36 5.64L19.78 4.22" stroke={color} strokeWidth="2" strokeLinecap="round" />
-    </Svg>
-  );
-}
-
-function MainTabs() {
-  return (
-    <Tab.Navigator id="main-tabs"
-      screenOptions={{
-        headerShown: false,
-        tabBarShowLabel: false,
-        tabBarStyle: {
-          backgroundColor: colors.bgSecondary,
-          borderTopColor: colors.border,
-          borderTopWidth: 1,
-          height: 60,
-          paddingBottom: 8,
-        },
-        tabBarActiveTintColor: colors.accent,
-        tabBarInactiveTintColor: colors.textSecondary,
-      }}
-    >
-      <Tab.Screen name="Home" component={HomeScreen} options={{ tabBarIcon: ({ color }) => <HomeIcon color={color} /> }} />
-      <Tab.Screen name="History" component={HistoryScreen} options={{ tabBarIcon: ({ color }) => <HistoryIcon color={color} /> }} />
-      <Tab.Screen name="Settings" component={SettingsScreen} options={{ tabBarIcon: ({ color }) => <SettingsIcon color={color} /> }} />
-    </Tab.Navigator>
+    <View style={[styles.shell, { backgroundColor: c.bgPrimary }]}>
+      <View style={[styles.topBar, { backgroundColor: c.bgSecondary, borderBottomColor: c.border }]}>
+        <TouchableOpacity style={styles.menuButton} onPress={() => setMenuOpen(true)} accessibilityLabel="Open menu"><Text style={[styles.menuIcon, { color: c.textPrimary }]}>☰</Text></TouchableOpacity>
+        <View style={styles.brand}><Text style={[styles.brandName, { color: c.textPrimary }]}>DropPing</Text><Text style={[styles.brandSection, { color: c.textSecondary }]}>{section}</Text></View>
+        <TouchableOpacity style={[styles.qrButton, { borderColor: c.border }]} onPress={() => navigation.navigate('QRCode')}><Text style={{ color: c.accent, fontSize: 20 }}>⌗</Text><Text style={[styles.qrLabel, { color: c.textPrimary }]}>Pair</Text></TouchableOpacity>
+      </View>
+      <View style={styles.content}>{content}</View>
+      <Modal visible={menuOpen} transparent animationType="fade" onRequestClose={() => setMenuOpen(false)}>
+        <View style={styles.overlay}>
+          <Pressable style={styles.backdrop} onPress={() => setMenuOpen(false)} />
+          <View style={[styles.drawer, { backgroundColor: c.bgSecondary, borderRightColor: c.border }]}>
+            <Text style={[styles.drawerTitle, { color: c.textPrimary }]}>DropPing</Text>
+            <Text style={[styles.drawerSubtitle, { color: c.textSecondary }]}>Nearby sharing</Text>
+            {(['Home', 'History', 'Settings'] as const).map((item) => <TouchableOpacity key={item} style={[styles.drawerItem, section === item && { backgroundColor: c.primary + '22' }]} onPress={() => select(item)}><Text style={[styles.drawerItemText, { color: section === item ? c.accent : c.textPrimary }]}>{item}</Text></TouchableOpacity>)}
+            <TouchableOpacity style={styles.drawerItem} onPress={() => { setMenuOpen(false); navigation.navigate('QRCode'); }}><Text style={[styles.drawerItemText, { color: c.textPrimary }]}>QR pairing</Text></TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+    </View>
   );
 }
 
@@ -100,7 +75,7 @@ export default function Navigation() {
     <NavigationContainer>
       <Stack.Navigator id="root-stack" screenOptions={{ headerShown: false }}>
         <Stack.Screen name="Splash" component={SplashScreen} />
-        <Stack.Screen name="Main" component={MainTabs} />
+        <Stack.Screen name="Main" component={MainShell} />
         <Stack.Screen name="Send" component={SendScreen} options={{ presentation: 'modal', animation: 'slide_from_bottom' }} />
         <Stack.Screen name="TransferProgress" component={TransferProgressScreen} options={{ animation: 'slide_from_right' }} />
         <Stack.Screen name="TransferComplete" component={TransferCompleteScreen} options={{ presentation: 'modal', animation: 'fade' }} />
@@ -111,3 +86,23 @@ export default function Navigation() {
     </NavigationContainer>
   );
 }
+
+const styles = StyleSheet.create({
+  shell: { flex: 1 },
+  topBar: { height: 72, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, borderBottomWidth: 1 },
+  menuButton: { width: 42, height: 42, alignItems: 'center', justifyContent: 'center' },
+  menuIcon: { fontSize: 25 },
+  brand: { flex: 1, marginLeft: 8 },
+  brandName: { fontSize: 18, fontWeight: '800' },
+  brandSection: { fontSize: 11, marginTop: 1 },
+  qrButton: { flexDirection: 'row', alignItems: 'center', gap: 5, borderWidth: 1, borderRadius: 18, paddingHorizontal: 11, paddingVertical: 7 },
+  qrLabel: { fontSize: 12, fontWeight: '700' },
+  content: { flex: 1 },
+  overlay: { flex: 1, flexDirection: 'row' },
+  backdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.48)' },
+  drawer: { width: 280, paddingTop: 56, paddingHorizontal: 18, borderRightWidth: 1 },
+  drawerTitle: { fontSize: 24, fontWeight: '800' },
+  drawerSubtitle: { fontSize: 13, marginTop: 3, marginBottom: 28 },
+  drawerItem: { paddingVertical: 15, paddingHorizontal: 14, borderRadius: 12, marginBottom: 5 },
+  drawerItemText: { fontSize: 16, fontWeight: '600' },
+});

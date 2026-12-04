@@ -16,6 +16,15 @@ import {
 import type { Device, WifiP2pInfo } from 'react-native-wifi-p2p';
 import { ContactCard, NearbyDevice, TransferFile } from '../types';
 
+export type WifiDirectErrorCode = 'unsupported' | 'permission' | 'location' | 'wifi' | 'native' | 'discovery';
+
+export class WifiDirectError extends Error {
+  constructor(public code: WifiDirectErrorCode, message: string) {
+    super(message);
+    this.name = 'WifiDirectError';
+  }
+}
+
 export type TransferBatchOffer = {
   batchId: string;
   files: Array<Omit<TransferFile, 'uri'>>;
@@ -55,19 +64,37 @@ class WifiDirectService {
   }
 
   async requestPermissions(): Promise<boolean> {
-    if (!this.isSupported()) return false;
-    const permissions = [
-      PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION,
-      PermissionsAndroid.PERMISSIONS.NEARBY_WIFI_DEVICES,
-    ].filter(Boolean);
-    const result = await PermissionsAndroid.requestMultiple(permissions);
-    return permissions.every((permission) => result[permission] === PermissionsAndroid.RESULTS.GRANTED);
+    if (!this.isSupported()) throw new WifiDirectError('unsupported', 'Wi-Fi Direct is available only on Android in this release.');
+    const apiLevel = Number(Platform.Version);
+    const nearby = PermissionsAndroid.PERMISSIONS.NEARBY_WIFI_DEVICES;
+    const permissions = apiLevel >= 33 && nearby
+      ? [nearby]
+      : [PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION];
+    const missing: string[] = [];
+    for (const permission of permissions) {
+      if (!(await PermissionsAndroid.check(permission))) missing.push(permission);
+    }
+    if (!missing.length) return true;
+    const result = await PermissionsAndroid.requestMultiple(missing as Parameters<typeof PermissionsAndroid.requestMultiple>[0]);
+    const denied = missing.filter((permission) => result[permission] !== PermissionsAndroid.RESULTS.GRANTED);
+    if (denied.length) {
+      const permanent = denied.some((permission) => result[permission] === PermissionsAndroid.RESULTS.NEVER_ASK_AGAIN);
+      throw new WifiDirectError('permission', permanent
+        ? 'Nearby Wi-Fi access is blocked. Open Android Settings → Apps → DropPing → Permissions and allow Nearby devices.'
+        : 'Nearby Wi-Fi access was not granted. Allow the requested permission and try again.');
+    }
+    return true;
   }
 
   async initialize(): Promise<void> {
-    if (!this.isSupported() || this.initialized) return;
-    if (!(await this.requestPermissions())) throw new Error('Nearby Wi-Fi permission was denied.');
-    if (!(await initialize())) throw new Error('Wi-Fi Direct is not available on this device.');
+    if (this.initialized) return;
+    await this.requestPermissions();
+    try {
+      if (!(await initialize())) throw new WifiDirectError('native', 'The Android Wi-Fi Direct service is unavailable. Turn Wi-Fi on, disable airplane mode, and try again.');
+    } catch (error) {
+      if (error instanceof WifiDirectError) throw error;
+      throw new WifiDirectError('native', error instanceof Error ? error.message : 'Android rejected Wi-Fi Direct initialization.');
+    }
     this.initialized = true;
   }
 
@@ -75,7 +102,11 @@ class WifiDirectService {
     await this.initialize();
     this.peersSubscription?.remove();
     this.peersSubscription = subscribeOnPeersUpdates(({ devices }) => onPeers(devices.map((d) => this.toNearbyDevice(d))));
-    await startDiscoveringPeers();
+    try {
+      await startDiscoveringPeers();
+    } catch (error) {
+      throw new WifiDirectError('discovery', error instanceof Error ? error.message : 'Android could not start Wi-Fi Direct discovery.');
+    }
     this.discovering = true;
     const { devices } = await getAvailablePeers();
     onPeers(devices.map((d) => this.toNearbyDevice(d)));
