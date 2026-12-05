@@ -5,7 +5,6 @@ import { NearbyDevice, UserProfile, VisibilityMode } from '../types';
 interface AppStore {
   userProfile: UserProfile;
   nearbyDevices: NearbyDevice[];
-  isDiscoverable: boolean;
   visibilityMode: VisibilityMode;
   theme: 'dark' | 'light' | 'system';
   language: string;
@@ -21,7 +20,6 @@ interface AppStore {
   setUserProfile: (profile: Partial<UserProfile>) => void;
   setProEntitlement: (entitlement: { entitlementId: string; deviceBound: boolean }) => void;
   setNearbyDevices: (devices: NearbyDevice[]) => void;
-  toggleDiscoverable: () => void;
   setVisibility: (mode: VisibilityMode) => void;
   addTrustedDevice: (deviceId: string) => void;
   removeTrustedDevice: (deviceId: string) => void;
@@ -48,7 +46,6 @@ export const useAppStore = create<AppStore>((set, get) => ({
     isPro: false,
   },
   nearbyDevices: [],
-  isDiscoverable: false,
   visibilityMode: 'everyone',
   theme: 'dark',
   language: 'English',
@@ -74,8 +71,6 @@ export const useAppStore = create<AppStore>((set, get) => ({
 
   setNearbyDevices: (devices) => set({ nearbyDevices: devices }),
 
-  toggleDiscoverable: () =>
-    set((state) => ({ isDiscoverable: !state.isDiscoverable })),
 
   setVisibility: (mode) =>
     set({ visibilityMode: mode }),

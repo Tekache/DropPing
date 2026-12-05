@@ -30,9 +30,7 @@ import { spacing, borderRadius, shadows } from '../constants/layout';
 import { useAppStore } from '../store/useAppStore';
 import { useThemeStore } from '../store/useThemeStore';
 import { NearbyDevice } from '../types';
-import QuickSettingsWidget from '../components/QuickSettingsWidget';
 import { WifiDirectError, wifiDirectService } from '../services/WifiDirectService';
-import { quickSettingsService } from '../services/QuickSettingsService';
 
 function getVisibilityColor(mode: string, c: typeof import('../constants/colors').colors) {
   switch (mode) {
@@ -46,7 +44,7 @@ function getVisibilityColor(mode: string, c: typeof import('../constants/colors'
 
 function showWifiError(error: unknown, fallback: string) {
   const message = error instanceof WifiDirectError ? error.message : error instanceof Error ? error.message : fallback;
-  Alert.alert('Wi-Fi Direct unavailable', message, [
+  Alert.alert('Nearby sharing unavailable', message, [
     { text: 'Open app settings', onPress: () => Linking.openSettings().catch(() => undefined) },
     { text: 'OK', style: 'cancel' },
   ]);
@@ -266,7 +264,7 @@ function DeviceCard({
   );
 }
 
-function EmptyState({ c }: { c: typeof import('../constants/colors').colors }) {
+function EmptyState({ c, state }: { c: typeof import('../constants/colors').colors; state: 'starting' | 'ready' | 'error' }) {
   const pulseAnim = useRef(new Animated.Value(1)).current;
   const fadeAnim = useRef(new Animated.Value(0.3)).current;
 
@@ -295,9 +293,9 @@ function EmptyState({ c }: { c: typeof import('../constants/colors').colors }) {
           <Circle cx="70" cy="70" r="60" fill="none" stroke={c.accent} strokeWidth="0.8" opacity="0.3" />
         </Svg>
       </Animated.View>
-      <Text style={[styles.emptyTitle, { color: c.textPrimary }]}>Scanning for nearby devices</Text>
+      <Text style={[styles.emptyTitle, { color: c.textPrimary }]}>{state === 'starting' ? 'Starting nearby sharing' : state === 'error' ? 'Nearby sharing needs attention' : 'Ready to share nearby'}</Text>
       <Text style={[styles.emptySubtitle, { color: c.textSecondary }]}>
-        Make sure others have DropPing open
+        {state === 'starting' ? 'Finding DropPing devices around you…' : state === 'error' ? 'Turn on Bluetooth and Wi-Fi, then retry from the message above.' : 'Keep DropPing open on both phones to see each other.'}
       </Text>
     </View>
   );
@@ -307,21 +305,18 @@ export default function HomeScreen({ navigation }: any) {
   const {
     visibilityMode,
     nearbyDevices,
-    isDiscoverable,
     notificationsEnabled,
     notificationSound,
     notificationVibration,
     deviceNicknames,
     setNearbyDevices,
-    toggleDiscoverable,
-    setVisibility,
     loadSettings,
   } = useAppStore();
 
   const { colors: c } = useThemeStore();
   const { width } = useWindowDimensions();
-  const [widgetVisible, setWidgetVisible] = useState(false);
   const [activeCategory, setActiveCategory] = useState('All');
+  const [discoveryState, setDiscoveryState] = useState<'starting' | 'ready' | 'error'>('starting');
   const appState = useRef(AppState.currentState);
 
   useEffect(() => {
@@ -330,17 +325,21 @@ export default function HomeScreen({ navigation }: any) {
     if (Notifications.setNotificationChannelAsync) {
       Notifications.setNotificationChannelAsync('transfers', { name: 'Transfers', importance: Notifications.AndroidImportance?.HIGH ?? 4 }).catch(() => undefined);
     }
-    quickSettingsService.getDiscoverable().then((nativeValue) => {
-      if (nativeValue === null || nativeValue === isDiscoverable) return;
-      if (nativeValue) {
-        wifiDirectService.startDiscovery(setNearbyDevices).catch(() => undefined);
-      } else {
-        wifiDirectService.stopDiscovery().catch(() => undefined);
-        setNearbyDevices([]);
-      }
-      toggleDiscoverable();
+    const removeConnectionListener = wifiDirectService.onConnectionInitiated((event) => {
+      Alert.alert(
+        event.incoming ? 'Nearby connection request' : 'Confirm nearby connection',
+        `${event.name || 'Nearby device'}\n\nConfirm this code matches on the other phone:\n${event.authenticationDigits || '—'}`,
+        [
+          { text: 'Reject', style: 'cancel', onPress: () => wifiDirectService.rejectConnection(event.endpointId).catch(() => undefined) },
+          { text: 'Accept', onPress: () => wifiDirectService.acceptConnection(event.endpointId).catch((error) => showWifiError(error, 'The nearby connection was rejected.')) },
+        ],
+      );
     });
-    wifiDirectService.watchIncomingOffers((incoming) => {
+    const startNearby = async () => {
+      setDiscoveryState('starting');
+      try {
+        await wifiDirectService.startDiscovery(setNearbyDevices);
+        wifiDirectService.watchIncomingOffers((incoming) => {
       const sender = incoming.offer.senderName || 'Nearby device';
       if (notificationsEnabled) {
         Notifications.scheduleNotificationAsync({
@@ -367,61 +366,44 @@ export default function HomeScreen({ navigation }: any) {
         offer: incoming.offer,
         autoAccept: useAppStore.getState().userProfile.trustedDevices.includes(incoming.offer.senderId),
       });
-    });
+        });
+        setDiscoveryState('ready');
+      } catch (error) {
+        setDiscoveryState('error');
+        showWifiError(error, 'Turn on Bluetooth and Wi-Fi, then allow Nearby devices permission.');
+      }
+    };
+    startNearby();
     const subscription = AppState.addEventListener('change', async (nextAppState) => {
       if (appState.current.match(/inactive|background/) && nextAppState === 'active') {
-        try {
-          const nativeValue = await quickSettingsService.getDiscoverable();
-          const active = nativeValue ?? isDiscoverable;
-          if (active && !isDiscoverable) toggleDiscoverable();
-          if (!active && isDiscoverable) {
-            toggleDiscoverable();
-            setNearbyDevices([]);
-          }
-          if (active) await wifiDirectService.startDiscovery(setNearbyDevices);
-          else await wifiDirectService.stopDiscovery();
-        } catch (error) {
-          showWifiError(error, 'Turn on Wi-Fi and allow Nearby devices permission.');
-        }
+        await startNearby();
       }
       appState.current = nextAppState;
     });
 
-    if (isDiscoverable) {
-      wifiDirectService.startDiscovery(setNearbyDevices).catch((error) => {
-        showWifiError(error, 'Turn on Wi-Fi and allow Nearby devices permission.');
-      });
-    }
-
     return () => {
       subscription.remove();
+      removeConnectionListener();
       wifiDirectService.stopDiscovery().catch(() => undefined);
       wifiDirectService.destroy();
     };
-  }, [deviceNicknames, isDiscoverable, loadSettings, navigation, notificationSound, notificationVibration, notificationsEnabled, setNearbyDevices, toggleDiscoverable]);
+  }, [loadSettings, navigation, notificationSound, notificationVibration, notificationsEnabled, setNearbyDevices]);
 
   const handleLogoPress = useCallback(async () => {
     await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-    if (isDiscoverable) {
-      await wifiDirectService.stopDiscovery();
-      setNearbyDevices([]);
-      await quickSettingsService.setDiscoverable(false);
-      toggleDiscoverable();
-      return;
-    }
-
+    setDiscoveryState('starting');
     try {
       await wifiDirectService.startDiscovery(setNearbyDevices);
-      await quickSettingsService.setDiscoverable(true);
-      toggleDiscoverable();
+      setDiscoveryState('ready');
     } catch (error) {
-      showWifiError(error, 'Turn on Wi-Fi and allow Nearby devices permission.');
+      setDiscoveryState('error');
+      showWifiError(error, 'Turn on Bluetooth and Wi-Fi, then allow Nearby devices permission.');
     }
-  }, [isDiscoverable, setNearbyDevices, toggleDiscoverable]);
+  }, [setNearbyDevices]);
 
   const handleLogoLongPress = useCallback(async () => {
     await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
-    setWidgetVisible(true);
+    Alert.alert('DropPing is ready', 'Use the DropPing tile in Android Quick Settings for fast access. Nearby discovery stays automatic while the app is open.');
   }, []);
 
   const handleSend = useCallback(async (device: NearbyDevice) => {
@@ -440,7 +422,7 @@ export default function HomeScreen({ navigation }: any) {
       <View style={[styles.header, { borderBottomColor: c.border }]}>
         <DropPingLogo
           size={Math.max(48, Math.min(64, width * 0.14))}
-          isActive={isDiscoverable}
+          isActive={discoveryState === 'ready'}
           onPress={handleLogoPress}
           onLongPress={handleLogoLongPress}
         />
@@ -449,7 +431,7 @@ export default function HomeScreen({ navigation }: any) {
           <View style={[styles.statusBadge, { borderColor: visibilityColor, backgroundColor: c.bgCards }]}>
             <View style={[styles.statusDot, { backgroundColor: visibilityColor }]} />
             <Text style={[styles.statusText, { color: visibilityColor }]}>
-              {isDiscoverable ? visibilityMode.charAt(0).toUpperCase() + visibilityMode.slice(1) : 'Off'}
+              {discoveryState === 'ready' ? 'Ready' : discoveryState === 'starting' ? 'Starting' : 'Needs attention'}
             </Text>
           </View>
         </View>
@@ -474,7 +456,7 @@ export default function HomeScreen({ navigation }: any) {
       />
 
       {nearbyDevices.length === 0 ? (
-        <EmptyState c={c} />
+        <EmptyState c={c} state={discoveryState} />
       ) : (
         <FlatList
           data={nearbyDevices}
@@ -485,10 +467,6 @@ export default function HomeScreen({ navigation }: any) {
         />
       )}
 
-      <QuickSettingsWidget
-        visible={widgetVisible}
-        onClose={() => setWidgetVisible(false)}
-      />
     </View>
   );
 }

@@ -27,6 +27,9 @@
         "android.permission.ACCESS_FINE_LOCATION",
         "android.permission.ACCESS_COARSE_LOCATION",
         "android.permission.NEARBY_WIFI_DEVICES",
+        "android.permission.BLUETOOTH_SCAN",
+        "android.permission.BLUETOOTH_CONNECT",
+        "android.permission.BLUETOOTH_ADVERTISE",
         "android.permission.INTERNET",
         "android.permission.ACCESS_NETWORK_STATE",
         "android.permission.CHANGE_NETWORK_STATE",
@@ -57,8 +60,10 @@
       "expo-font",
       "expo-sharing",
       "expo-status-bar",
+      ["expo-camera", { "cameraPermission": "DropPing uses your camera to scan a nearby pairing QR code." }],
       "./plugins/withLegacyArchitecture",
       "./plugins/withQuickSettingsTile",
+      "./plugins/withNearbyConnections",
       "expo-iap"
     ],
     "extra": {

@@ -9,9 +9,8 @@ export interface TransferProgress {
 
 /**
  * Real Android transfer adapter.
- * react-native-wifi-p2p exposes completion rather than byte-level callbacks,
- * so callers must not invent progress values. The UI reports 0% until the
- * native operation completes and then switches to 100%.
+ * Nearby Connections provides native payload progress. File payload handling
+ * is being wired into this adapter before transfer reliability is declared complete.
  */
 class TransferService {
   async sendFile(fileUri: string): Promise<{ time: number; file: string }> {

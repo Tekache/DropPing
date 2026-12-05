@@ -1,20 +1,11 @@
-import { Platform, PermissionsAndroid } from 'react-native';
-import {
-  connect,
-  getAvailablePeers,
-  getConnectionInfo,
-  initialize,
-  receiveFile,
-  receiveMessage,
-  sendFile,
-  sendMessage,
-  startDiscoveringPeers,
-  stopDiscoveringPeers,
-  subscribeOnConnectionInfoUpdates,
-  subscribeOnPeersUpdates,
-} from 'react-native-wifi-p2p';
-import type { Device, WifiP2pInfo } from 'react-native-wifi-p2p';
+import { DeviceEventEmitter, NativeModules, PermissionsAndroid, Platform } from 'react-native';
 import { ContactCard, NearbyDevice, TransferFile } from '../types';
+
+const { DropPingNearby } = NativeModules;
+
+type NearbyEventSubscription = { remove: () => void };
+type NativeNearbyDevice = { endpointId: string; name: string; deviceType: 'android' };
+export type NativeConnectionEvent = { endpointId: string; name?: string; authenticationDigits?: string; incoming?: boolean };
 
 export type WifiDirectErrorCode = 'unsupported' | 'permission' | 'location' | 'wifi' | 'native' | 'discovery';
 
@@ -34,17 +25,8 @@ export type TransferBatchOffer = {
   totalSize: number;
 };
 
-export type ContactOffer = {
-  contact: ContactCard;
-  senderName: string;
-  senderId: string;
-  senderAvatar?: string;
-};
-
-export type IncomingOffer =
-  | { kind: 'transfer'; offer: TransferBatchOffer }
-  | { kind: 'contact'; offer: ContactOffer };
-
+export type ContactOffer = { contact: ContactCard; senderName: string; senderId: string; senderAvatar?: string };
+export type IncomingOffer = { kind: 'transfer'; offer: TransferBatchOffer } | { kind: 'contact'; offer: ContactOffer };
 export type ProtocolMessage =
   | { type: 'transfer-offer'; offer: TransferBatchOffer }
   | { type: 'contact-offer'; offer: ContactOffer }
@@ -55,33 +37,32 @@ export type ProtocolMessage =
 class WifiDirectService {
   private initialized = false;
   private discovering = false;
-  private peersSubscription?: { remove: () => void };
-  private connectionSubscription?: { remove: () => void };
-  private incomingListenerActive = false;
+  private activeEndpointId?: string;
+  private discoverySubscriptions: NearbyEventSubscription[] = [];
+  private messageSubscriptions: NearbyEventSubscription[] = [];
+  private messageQueue: string[] = [];
+  private messageWaiters: Array<(message: string) => void> = [];
 
-  isSupported() {
-    return Platform.OS === 'android';
-  }
+  isSupported() { return Platform.OS === 'android' && !!DropPingNearby; }
 
   async requestPermissions(): Promise<boolean> {
-    if (!this.isSupported()) throw new WifiDirectError('unsupported', 'Wi-Fi Direct is available only on Android in this release.');
+    if (Platform.OS !== 'android') throw new WifiDirectError('unsupported', 'Nearby sharing is available on Android in this build.');
+    if (!DropPingNearby) throw new WifiDirectError('native', 'The Nearby Connections native module is missing. Build a new standalone APK.');
     const apiLevel = Number(Platform.Version);
-    const nearby = PermissionsAndroid.PERMISSIONS.NEARBY_WIFI_DEVICES;
-    const permissions = apiLevel >= 33 && nearby
-      ? [nearby]
+    const permissions: string[] = apiLevel >= 31
+      ? [PermissionsAndroid.PERMISSIONS.BLUETOOTH_SCAN, PermissionsAndroid.PERMISSIONS.BLUETOOTH_CONNECT, PermissionsAndroid.PERMISSIONS.BLUETOOTH_ADVERTISE]
       : [PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION];
+    if (apiLevel >= 33 && PermissionsAndroid.PERMISSIONS.NEARBY_WIFI_DEVICES) permissions.push(PermissionsAndroid.PERMISSIONS.NEARBY_WIFI_DEVICES);
     const missing: string[] = [];
-    for (const permission of permissions) {
-      if (!(await PermissionsAndroid.check(permission))) missing.push(permission);
-    }
+    for (const permission of permissions.filter(Boolean)) if (!(await PermissionsAndroid.check(permission as Parameters<typeof PermissionsAndroid.check>[0]))) missing.push(permission);
     if (!missing.length) return true;
     const result = await PermissionsAndroid.requestMultiple(missing as Parameters<typeof PermissionsAndroid.requestMultiple>[0]);
     const denied = missing.filter((permission) => result[permission] !== PermissionsAndroid.RESULTS.GRANTED);
     if (denied.length) {
       const permanent = denied.some((permission) => result[permission] === PermissionsAndroid.RESULTS.NEVER_ASK_AGAIN);
       throw new WifiDirectError('permission', permanent
-        ? 'Nearby Wi-Fi access is blocked. Open Android Settings → Apps → DropPing → Permissions and allow Nearby devices.'
-        : 'Nearby Wi-Fi access was not granted. Allow the requested permission and try again.');
+        ? 'Nearby device access is blocked. Open Android Settings → Apps → DropPing → Permissions and allow Nearby devices.'
+        : 'Allow Nearby devices permission so DropPing can find phones close to you.');
     }
     return true;
   }
@@ -89,140 +70,106 @@ class WifiDirectService {
   async initialize(): Promise<void> {
     if (this.initialized) return;
     await this.requestPermissions();
-    try {
-      if (!(await initialize())) throw new WifiDirectError('native', 'The Android Wi-Fi Direct service is unavailable. Turn Wi-Fi on, disable airplane mode, and try again.');
-    } catch (error) {
-      if (error instanceof WifiDirectError) throw error;
-      throw new WifiDirectError('native', error instanceof Error ? error.message : 'Android rejected Wi-Fi Direct initialization.');
-    }
     this.initialized = true;
   }
 
   async startDiscovery(onPeers: (peers: Array<NearbyDevice & { deviceAddress: string }>) => void): Promise<void> {
     await this.initialize();
-    this.peersSubscription?.remove();
-    this.peersSubscription = subscribeOnPeersUpdates(({ devices }) => onPeers(devices.map((d) => this.toNearbyDevice(d))));
+    this.removeDiscoverySubscriptions();
+    this.discoverySubscriptions.push(
+      DeviceEventEmitter.addListener('nearbyDeviceFound', (device: NativeNearbyDevice) => onPeers([this.toNearbyDevice(device)])),
+      DeviceEventEmitter.addListener('nearbyDeviceLost', ({ endpointId }: { endpointId: string }) => onPeers([])),
+      DeviceEventEmitter.addListener('nearbyConnectionResult', (event: { endpointId: string; statusCode: number }) => {
+        if (event.statusCode === 0) this.activeEndpointId = event.endpointId;
+      }),
+      DeviceEventEmitter.addListener('nearbyDisconnected', ({ endpointId }: { endpointId: string }) => {
+        if (this.activeEndpointId === endpointId) this.activeEndpointId = undefined;
+      }),
+      DeviceEventEmitter.addListener('nearbyBytesReceived', ({ data }: { endpointId: string; data: string }) => this.emitMessage(data)),
+    );
     try {
-      await startDiscoveringPeers();
+      await DropPingNearby.start('DropPing device');
+      this.discovering = true;
     } catch (error) {
-      throw new WifiDirectError('discovery', error instanceof Error ? error.message : 'Android could not start Wi-Fi Direct discovery.');
+      throw new WifiDirectError('discovery', error instanceof Error ? error.message : 'Nearby discovery could not start. Turn on Bluetooth and Wi-Fi, then try again.');
     }
-    this.discovering = true;
-    const { devices } = await getAvailablePeers();
-    onPeers(devices.map((d) => this.toNearbyDevice(d)));
   }
 
   async stopDiscovery(): Promise<void> {
-    this.peersSubscription?.remove();
-    this.peersSubscription = undefined;
-    if (this.discovering) {
-      await stopDiscoveringPeers();
-      this.discovering = false;
-    }
+    this.removeDiscoverySubscriptions();
+    if (this.discovering && DropPingNearby) await DropPingNearby.stop().catch(() => undefined);
+    this.discovering = false;
+    this.activeEndpointId = undefined;
   }
 
   async connectToPeer(deviceAddress: string): Promise<void> {
     await this.initialize();
-    await connect(deviceAddress);
-    await getConnectionInfo();
+    if (!DropPingNearby) throw new WifiDirectError('native', 'Nearby Connections is not available in this APK.');
+    this.activeEndpointId = deviceAddress;
+    await DropPingNearby.requestConnection(deviceAddress);
   }
 
-  onConnectionInfo(callback: (info: WifiP2pInfo) => void) {
-    this.connectionSubscription?.remove();
-    this.connectionSubscription = subscribeOnConnectionInfoUpdates(callback);
-    return () => this.connectionSubscription?.remove();
+  async acceptConnection(endpointId: string) { this.activeEndpointId = endpointId; return DropPingNearby.acceptConnection(endpointId); }
+  async rejectConnection(endpointId: string) { return DropPingNearby.rejectConnection(endpointId); }
+
+  onConnectionInfo(callback: (info: { endpointId: string; connected: boolean }) => void) {
+    const result = DeviceEventEmitter.addListener('nearbyConnectionResult', (event: { endpointId: string; statusCode: number }) => callback({ endpointId: event.endpointId, connected: event.statusCode === 0 }));
+    return () => result.remove();
+  }
+
+  onConnectionInitiated(callback: (event: NativeConnectionEvent) => void) {
+    const result = DeviceEventEmitter.addListener('nearbyConnectionInitiated', (event: NativeConnectionEvent) => {
+      this.activeEndpointId = event.endpointId;
+      callback(event);
+    });
+    return () => result.remove();
   }
 
   watchIncomingOffers(onOffer: (offer: IncomingOffer) => void) {
-    this.onConnectionInfo(() => this.readNextOffer(onOffer));
-  }
-
-  private readNextOffer(onOffer: (offer: IncomingOffer) => void) {
-    if (this.incomingListenerActive) return;
-    this.incomingListenerActive = true;
-    receiveMessage({ meta: true })
-      .then((message) => {
-        const parsed = JSON.parse(message) as ProtocolMessage;
+    const subscription = DeviceEventEmitter.addListener('nearbyBytesReceived', ({ data }: { data: string }) => {
+      try {
+        const parsed = JSON.parse(data) as ProtocolMessage;
         if (parsed.type === 'transfer-offer') onOffer({ kind: 'transfer', offer: parsed.offer });
         if (parsed.type === 'contact-offer') onOffer({ kind: 'contact', offer: parsed.offer });
-      })
-      .catch(() => undefined)
-      .finally(() => { this.incomingListenerActive = false; });
+      } catch { /* non-protocol payload */ }
+    });
+    this.messageSubscriptions.push(subscription);
+    return () => subscription.remove();
   }
 
-  async sendTransferOffer(offer: TransferBatchOffer) {
-    await this.sendProtocol({ type: 'transfer-offer', offer });
-  }
+  async sendTransferOffer(offer: TransferBatchOffer) { await this.sendProtocol({ type: 'transfer-offer', offer }); }
+  async sendContactOffer(offer: ContactOffer) { await this.sendProtocol({ type: 'contact-offer', offer }); }
+  async waitForTransferDecision() { const message = JSON.parse(await this.receiveMessage()) as ProtocolMessage; return message.type === 'transfer-decision' ? { accepted: message.accepted, reason: message.reason } : { accepted: false, reason: 'Invalid transfer response.' }; }
+  async sendTransferDecision(accepted: boolean, reason?: string) { await this.sendProtocol({ type: 'transfer-decision', accepted, reason }); }
+  async sendFileReady(batchId: string, index: number) { await this.sendProtocol({ type: 'file-ready', batchId, index }); }
+  async waitForFileReady(batchId: string, index: number) { const message = JSON.parse(await this.receiveMessage()) as ProtocolMessage; if (message.type !== 'file-ready' || message.batchId !== batchId || message.index !== index) throw new Error('The receiver was not ready for the next file.'); }
+  async cancelTransfer(batchId: string) { await this.sendProtocol({ type: 'transfer-cancelled', batchId }); }
 
-  async sendContactOffer(offer: ContactOffer) {
-    await this.sendProtocol({ type: 'contact-offer', offer });
-  }
+  async sendFile(_fileUri: string): Promise<{ time: number; file: string }> { throw new Error('File payload integration is the next native transfer step; discovery now uses Nearby Connections.'); }
+  async receiveFile(_folder: string, _fileName: string): Promise<string> { throw new Error('File payload integration is the next native transfer step; discovery now uses Nearby Connections.'); }
 
-  async waitForTransferDecision(): Promise<{ accepted: boolean; reason?: string }> {
-    const message = JSON.parse(await receiveMessage({ meta: true })) as ProtocolMessage;
-    return message.type === 'transfer-decision'
-      ? { accepted: message.accepted, reason: message.reason }
-      : { accepted: false, reason: 'Invalid transfer response.' };
-  }
-
-  async sendTransferDecision(accepted: boolean, reason?: string) {
-    await this.sendProtocol({ type: 'transfer-decision', accepted, reason });
-  }
-
-  async sendFileReady(batchId: string, index: number) {
-    await this.sendProtocol({ type: 'file-ready', batchId, index });
-  }
-
-  async waitForFileReady(batchId: string, index: number): Promise<void> {
-    const message = JSON.parse(await receiveMessage({ meta: true })) as ProtocolMessage;
-    if (message.type !== 'file-ready' || message.batchId !== batchId || message.index !== index) {
-      throw new Error('The receiver was not ready for the next file.');
-    }
-  }
-
-  async cancelTransfer(batchId: string) {
-    await this.sendProtocol({ type: 'transfer-cancelled', batchId });
-  }
-
-  async sendFile(fileUri: string) {
-    await this.initialize();
-    return sendFile(this.toNativePath(fileUri));
-  }
-
-  async receiveFile(folder: string, fileName: string) {
-    await this.initialize();
-    return receiveFile(folder, fileName, true);
-  }
-
-  destroy() {
-    this.peersSubscription?.remove();
-    this.connectionSubscription?.remove();
-    this.peersSubscription = undefined;
-    this.connectionSubscription = undefined;
-    this.incomingListenerActive = false;
-  }
+  destroy() { this.removeDiscoverySubscriptions(); this.messageSubscriptions.forEach((subscription) => subscription.remove()); this.messageSubscriptions = []; this.messageQueue = []; this.messageWaiters = []; this.initialized = false; }
 
   private async sendProtocol(message: ProtocolMessage) {
-    await sendMessage(JSON.stringify(message));
+    if (!this.activeEndpointId) throw new Error('No connected nearby device.');
+    await DropPingNearby.sendBytes(this.activeEndpointId, JSON.stringify(message));
   }
 
-  private toNativePath(uri: string) {
-    return uri.startsWith('file://') ? uri.slice('file://'.length) : uri;
+  private receiveMessage(): Promise<string> {
+    if (this.messageQueue.length) return Promise.resolve(this.messageQueue.shift()!);
+    return new Promise((resolve) => this.messageWaiters.push(resolve));
   }
 
-  private toNearbyDevice(device: Device) {
-    return {
-      id: device.deviceAddress,
-      deviceAddress: device.deviceAddress,
-      name: device.deviceName || 'Nearby Android device',
-      deviceType: 'android' as const,
-      avatar: (device.deviceName || 'A').charAt(0).toUpperCase(),
-      isOnline: device.status === 3 || device.status === 0,
-      visibilityMode: 'everyone' as const,
-      isTrusted: false,
-      signalStrength: 0,
-      lastSeen: new Date(),
-    };
+  private emitMessage(message: string | { type: string; event: NativeConnectionEvent }) {
+    if (typeof message !== 'string') return;
+    const waiter = this.messageWaiters.shift();
+    if (waiter) waiter(message); else this.messageQueue.push(message);
+  }
+
+  private removeDiscoverySubscriptions() { this.discoverySubscriptions.forEach((subscription) => subscription.remove()); this.discoverySubscriptions = []; }
+
+  private toNearbyDevice(device: NativeNearbyDevice) {
+    return { id: device.endpointId, deviceAddress: device.endpointId, name: device.name || 'Nearby Android device', deviceType: 'android' as const, avatar: (device.name || 'A').charAt(0).toUpperCase(), isOnline: true, visibilityMode: 'everyone' as const, isTrusted: false, signalStrength: 0, lastSeen: new Date() };
   }
 }
 
